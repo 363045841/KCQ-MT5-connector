@@ -322,7 +322,8 @@ async def _first_sse_chunk(app, symbol: str = "XAUUSD"):
     snapshot_msg = next(
         m
         for m in events
-        if m["type"] == "http.response.body" and b"snapshot" in m.get("body", b"")
+        if m["type"] == "http.response.body"
+        and (b'"type": "snapshot"' in m.get("body", b"") or b'"type":"snapshot"' in m.get("body", b""))
     )
     return start_msg, snapshot_msg["body"].decode()
 
@@ -596,7 +597,8 @@ async def _first_sse_chunk(app, symbol: str = "XAUUSD"):
     snapshot_msg = next(
         m
         for m in events
-        if m["type"] == "http.response.body" and b"snapshot" in m.get("body", b"")
+        if m["type"] == "http.response.body"
+        and (b'"type": "snapshot"' in m.get("body", b"") or b'"type":"snapshot"' in m.get("body", b""))
     )
     return start_msg, snapshot_msg["body"].decode()
 
@@ -816,6 +818,29 @@ def test_stream_serves_multiple_instruments(fake_gateway: FakeGateway):
     assert '"instrumentId": "mt5:EURUSD"' in body
 
 
+def test_stream_hello_is_client_compatible(fake_gateway: FakeGateway):
+    """首帧 hello 必须能被客户端解析：seq 非负、身份是 instrumentId、ts 是毫秒整数。"""
+    start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
+    fake_gateway.rates[("XAUUSD", "60min")] = _h1(start, 5)
+    app = create_app(settings=Settings(), gateway=fake_gateway)
+
+    body = asyncio.run(
+        _collect_sse(
+            app,
+            "/api/v1/market-data/sources/mt5/stream",
+            "instruments=mt5:XAUUSD&period=60min&barAggregation=original",
+            lambda text: '"type": "hello"' in text,
+        )
+    )
+
+    line = next(line for line in body.splitlines() if '"type": "hello"' in line)
+    payload = json.loads(line[len("data: "):])
+    assert payload["seq"] == 0
+    assert isinstance(payload["ts"], int)
+    assert payload["instruments"] == ["mt5:XAUUSD"]
+    assert payload["snapshotSize"] == 2
+
+
 def test_quotes_project_latest_and_previous_close(fake_gateway: FakeGateway):
     day = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
     fake_gateway.rates[("XAUUSD", "daily")] = [
@@ -836,8 +861,8 @@ def test_quotes_project_latest_and_previous_close(fake_gateway: FakeGateway):
     line = next(line for line in body.splitlines() if '"type": "quote"' in line)
     payload = json.loads(line[len("data: "):])
     assert payload["instrumentId"] == "mt5:XAUUSD"
-    assert payload["last"] == 11
-    assert payload["prevClose"] == 10
+    assert payload["quote"]["last"] == 11
+    assert payload["quote"]["prevClose"] == 10
 
 
 def test_quotes_seed_baseline_when_aligned_snapshot_has_single_bar(fake_gateway: FakeGateway):
@@ -867,8 +892,8 @@ def test_quotes_seed_baseline_when_aligned_snapshot_has_single_bar(fake_gateway:
 
     line = next(line for line in body.splitlines() if '"type": "quote"' in line)
     payload = json.loads(line[len("data: "):])
-    assert payload["last"] == 11
-    assert payload["prevClose"] == 10
+    assert payload["quote"]["last"] == 11
+    assert payload["quote"]["prevClose"] == 10
 
 
 def test_quote_projection_seed_completes_baseline():
@@ -878,11 +903,13 @@ def test_quote_projection_seed_completes_baseline():
     projection = QuoteProjection()
     projection.seed("mt5:XAUUSD", (Bar(day0, 1, 2, 0.5, 10, 100, 0),))
 
-    quote = projection.push(SnapshotFrame("mt5:XAUUSD", (Bar(day1, 1, 2, 0.5, 11, 100, 0),)))
+    quote = projection.push(
+        SnapshotFrame("mt5:XAUUSD", (Bar(day1, 1, 2, 0.5, 11, 100, 0),)), 0
+    )
 
     assert quote is not None
-    assert quote["last"] == 11
-    assert quote["prevClose"] == 10
+    assert quote["quote"]["last"] == 11
+    assert quote["quote"]["prevClose"] == 10
 
 
 def test_quote_projection_without_baseline_returns_none():
@@ -890,7 +917,7 @@ def test_quote_projection_without_baseline_returns_none():
     projection = QuoteProjection()
 
     quote = projection.push(
-        SnapshotFrame("mt5:XAUUSD", (Bar(1_790_000_000_000, 1, 2, 0.5, 11, 100, 0),))
+        SnapshotFrame("mt5:XAUUSD", (Bar(1_790_000_000_000, 1, 2, 0.5, 11, 100, 0),)), 0
     )
 
     assert quote is None
