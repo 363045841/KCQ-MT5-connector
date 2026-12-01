@@ -921,3 +921,18 @@ def test_quote_projection_without_baseline_returns_none():
     )
 
     assert quote is None
+
+
+def test_private_network_access_preflight(client: TestClient):
+    """公开页面直连本机时 Chrome 的 PNA 预检需要允许头。"""
+    resp = client.options(
+        "/api/v1/market-data/bars",
+        headers={
+            "Origin": "https://363045841.github.io",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-private-network") == "true"
