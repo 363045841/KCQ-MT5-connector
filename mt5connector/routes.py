@@ -39,7 +39,7 @@ from .symbols import (
 )
 from .ticks import TickAggregator, tick_stream_key
 
-SUPPORTED_PERIODS = ("1min", "5min", "15min", "30min", "60min", "4h", "daily", "weekly", "monthly")
+SUPPORTED_PERIODS = ("1", "5", "15", "30", "60", "240", "D", "W", "M")
 SUPPORTED_ADJUSTMENTS = ("none",)
 MAX_BAR_LIMIT = 1000
 # 报价基准预取根数：对齐口径合并周日短棒后会少一根，取 5 根保证尾部仍有 ≥2 根。
@@ -52,8 +52,8 @@ RANGE_MARGIN_MS = 48 * 3600 * 1000
 MIN_WINDOW_COVERAGE_RATIO = 0.5
 
 _PERIOD_SECONDS = {
-    "1min": 60, "5min": 300, "15min": 900, "30min": 1800,
-    "60min": 3600, "4h": 14400, "daily": 86400, "weekly": 604800, "monthly": 2592000,
+    "1": 60, "5": 300, "15": 900, "30": 1800,
+    "60": 3600, "240": 14400, "D": 86400, "W": 604800, "M": 2592000,
 }
 
 router = APIRouter(prefix="/api/v1/market-data")
@@ -311,12 +311,12 @@ async def fetch_bars(body: BarRequest, request: Request):
         # daily 保留「原生透传 + 周日短棒并入周一」；其余周期原生透传不修正。
         # merge_sunday_bars 仅适用于日线序列——日内周期（1h/4h 等）周日/周一交界的
         # 相邻棒并入会破坏时间轴，禁止无差别套用。
-        if aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and body.period == "4h":
+        if aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and body.period == "240":
             bars = await _load_series(gateway, body, "ny_close", offset)
         else:
             mode = "utc" if aggregation == ALIGNED_BAR_AGGREGATION else "none"
             bars = await _load_series(gateway, body, mode, offset)
-            if aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and body.period == "daily":
+            if aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and body.period == "D":
                 bars = align.merge_sunday_bars(bars)
     except Exception as exc:  # noqa: BLE001 — 终端/品种错误统一 502
         return _error("UPSTREAM_UNAVAILABLE", str(exc), 502)
@@ -420,7 +420,7 @@ async def _load_series(
         period in align.RESAMPLE_H1_TARGETS or period in align.RESAMPLE_D1_TARGETS
     )
     if needs_resample:
-        source_period = "60min" if period in align.RESAMPLE_H1_TARGETS else "daily"
+        source_period = "60" if period in align.RESAMPLE_H1_TARGETS else "D"
         source_ms = _PERIOD_SECONDS[source_period] * 1000
         if body.beforeTimestamp is not None:
             span_ms = limit * period_ms + RANGE_MARGIN_MS
@@ -570,7 +570,7 @@ async def quotes(instruments: str, request: Request):
     aggregator: Aggregator = state.aggregator
     settings: Settings = state.settings
     subscriptions = [
-        ((symbol, "daily", aggregation), hub.register((symbol, "daily", aggregation)))
+        ((symbol, "D", aggregation), hub.register((symbol, "D", aggregation)))
         for _, symbol in parsed
     ]
     for key, _ in subscriptions:

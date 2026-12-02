@@ -21,15 +21,15 @@ EXNESS_TERMINAL_PATHS = (
 
 # 协议周期 → MetaTrader5 常量名（native 档位）
 TF_CONSTANTS = {
-    "1min": "TIMEFRAME_M1",
-    "5min": "TIMEFRAME_M5",
-    "15min": "TIMEFRAME_M15",
-    "30min": "TIMEFRAME_M30",
-    "60min": "TIMEFRAME_H1",
-    "4h": "TIMEFRAME_H4",
-    "daily": "TIMEFRAME_D1",
-    "weekly": "TIMEFRAME_W1",
-    "monthly": "TIMEFRAME_MN1",
+    "1": "TIMEFRAME_M1",
+    "5": "TIMEFRAME_M5",
+    "15": "TIMEFRAME_M15",
+    "30": "TIMEFRAME_M30",
+    "60": "TIMEFRAME_H1",
+    "240": "TIMEFRAME_H4",
+    "D": "TIMEFRAME_D1",
+    "W": "TIMEFRAME_W1",
+    "M": "TIMEFRAME_MN1",
 }
 
 SYMBOL_CACHE_TTL_SECONDS = 60.0

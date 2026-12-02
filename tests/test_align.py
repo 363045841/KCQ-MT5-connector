@@ -25,7 +25,7 @@ def _h1(start: datetime, hours: int) -> list[Bar]:
 
 def test_daily_buckets_on_utc_midnight():
     start = datetime(2026, 1, 12, 0, 0, tzinfo=UTC)
-    daily = resample(_h1(start, 72), "daily", 0)
+    daily = resample(_h1(start, 72), "D", 0)
 
     assert [b.time_ms for b in daily] == [_ms(start + timedelta(days=d)) for d in range(3)]
     assert daily[0].volume == 24 * 100
@@ -33,7 +33,7 @@ def test_daily_buckets_on_utc_midnight():
 
 def test_4h_buckets_on_utc_quarter_boundaries():
     start = datetime(2026, 8, 16, 0, 0, tzinfo=UTC)
-    bars = resample(_h1(start, 48), "4h", 0)
+    bars = resample(_h1(start, 48), "240", 0)
 
     expected = [start + timedelta(hours=h) for h in range(0, 48, 4)]
     assert [b.time_ms for b in bars] == [_ms(t) for t in expected]
@@ -46,7 +46,7 @@ def test_4h_boundaries_are_lineup_across_dst_dates():
         datetime(2026, 3, 28, 0, 0, tzinfo=UTC),
         datetime(2026, 8, 16, 0, 0, tzinfo=UTC),
     ):
-        bars = resample(_h1(start, 24), "4h", 0)
+        bars = resample(_h1(start, 24), "240", 0)
         assert [b.time_ms for b in bars] == [
             _ms(start + timedelta(hours=h)) for h in (0, 4, 8, 12, 16, 20)
         ]
@@ -54,7 +54,7 @@ def test_4h_boundaries_are_lineup_across_dst_dates():
 
 def test_daily_volume_covers_full_utc_day():
     start = datetime(2026, 1, 11, 22, 0, tzinfo=UTC)
-    daily = resample(_h1(start, 48), "daily", 0)
+    daily = resample(_h1(start, 48), "D", 0)
 
     # 前两根各含 2 小时 / 24 小时；末根只有 22 小时（序列未到当日 24:00）
     assert daily[0].volume == 2 * 100
@@ -69,7 +69,7 @@ def test_weekly_buckets_on_monday_utc():
         Bar(_ms(first_monday + timedelta(days=d)), 1.0, 2.0, 0.5, 1.5, 100, 0.0)
         for d in range(21)
     ]
-    weekly = resample(daily_bars, "weekly", 0)
+    weekly = resample(daily_bars, "W", 0)
 
     assert [b.time_ms for b in weekly] == [
         _ms(first_monday + timedelta(weeks=w)) for w in range(3)
@@ -85,7 +85,7 @@ def test_monthly_buckets_on_first_utc_day():
             Bar(_ms(jan), 1, 2, 0.5, 1.5, 10, 0),
             Bar(_ms(feb), 1, 2, 0.5, 1.5, 20, 0),
         ],
-        "monthly",
+        "M",
         0,
     )
 
@@ -100,7 +100,7 @@ def test_server_offset_shifts_output_to_utc():
     # 服务器领先 UTC 120 分钟：服务器 00:00 → UTC 前一日 22:00，落入前一日 UTC 桶
     server_midnight = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
     bars = [Bar(_ms(server_midnight), 1, 2, 0.5, 1.5, 100, 0)]
-    daily = resample(bars, "daily", 120)
+    daily = resample(bars, "D", 120)
 
     assert daily[0].time_ms == _ms(datetime(2026, 8, 16, 0, 0, tzinfo=UTC))
 
@@ -181,7 +181,7 @@ class TestNyClose4hResample:
     def test_winter_boundaries_est(self):
         # 2026-01-05（周一，EST）：服务器伪 UTC 序列，NY 日界 = 17:00 EST = 22:00 UTC
         bars = _h1(datetime(2026, 1, 5, 22, 0, tzinfo=UTC), 8)
-        out = resample(bars, "4h", 0, anchor="ny_close")
+        out = resample(bars, "240", 0, anchor="ny_close")
         assert [b.time_ms for b in out] == [
             _ms(datetime(2026, 1, 5, 22, 0, tzinfo=UTC)),
             _ms(datetime(2026, 1, 6, 2, 0, tzinfo=UTC)),
@@ -191,7 +191,7 @@ class TestNyClose4hResample:
     def test_summer_boundaries_edt(self):
         # 2026-08-03（周一，EDT）：NY 日界 = 17:00 EDT = 21:00 UTC
         bars = _h1(datetime(2026, 8, 3, 21, 0, tzinfo=UTC), 8)
-        out = resample(bars, "4h", 0, anchor="ny_close")
+        out = resample(bars, "240", 0, anchor="ny_close")
         assert [b.time_ms for b in out] == [
             _ms(datetime(2026, 8, 3, 21, 0, tzinfo=UTC)),
             _ms(datetime(2026, 8, 4, 1, 0, tzinfo=UTC)),
@@ -201,7 +201,7 @@ class TestNyClose4hResample:
         # 周日 22:00 开市（EST）：首 4h 桶 = NY 周日 17:00（UTC 22:00），
         # 开市前 2 小时无数据不产生独立周日棒——周日短棒天然并入首个交易槽
         bars = _h1(datetime(2026, 1, 4, 22, 0, tzinfo=UTC), 6)  # 周日 22:00 → 周一 03:00
-        out = resample(bars, "4h", 0, anchor="ny_close")
+        out = resample(bars, "240", 0, anchor="ny_close")
         assert [b.time_ms for b in out][0] == _ms(datetime(2026, 1, 4, 22, 0, tzinfo=UTC))
         # 桶覆盖 22:00→04:00 的 6 根 H1 分两桶，无独立"周日短棒"
         assert [b.volume for b in out] == [400, 200]
@@ -209,13 +209,13 @@ class TestNyClose4hResample:
     def test_samples_before_anchor_belong_to_previous_day(self):
         # 日界后跨午夜的样本（UTC 01:00 = EST 20:00）仍属前一交易日 22:00 UTC 锚桶
         bars = _h1(datetime(2026, 1, 6, 1, 0, tzinfo=UTC), 1)  # 仅 UTC 01:00
-        out = resample(bars, "4h", 0, anchor="ny_close")
+        out = resample(bars, "240", 0, anchor="ny_close")
         assert [b.time_ms for b in out] == [_ms(datetime(2026, 1, 5, 22, 0, tzinfo=UTC))]
 
     def test_dst_transition_sanity(self):
         # 2026-11-01 美国夏令时结束（EDT→EST）：切换日不崩溃，切换后恢复 EST 边界
         bars = _h1(datetime(2026, 11, 1, 0, 0, tzinfo=UTC), 24)
-        out = resample(bars, "4h", 0, anchor="ny_close")
+        out = resample(bars, "240", 0, anchor="ny_close")
         assert len(out) >= 5
         assert all(b.volume > 0 for b in out)
 
@@ -223,4 +223,4 @@ class TestNyClose4hResample:
         import pytest
 
         with pytest.raises(ValueError):
-            resample(_h1(datetime(2026, 1, 5, 22, 0, tzinfo=UTC), 30), "daily", 0, anchor="ny_close")
+            resample(_h1(datetime(2026, 1, 5, 22, 0, tzinfo=UTC), 30), "D", 0, anchor="ny_close")

@@ -19,11 +19,11 @@ import pandas as pd
 from .frames import Bar
 
 # 支持对齐重采样的目标周期：4h/日线取自 H1，周/月取自 D1
-RESAMPLE_H1_TARGETS = frozenset({"4h", "daily"})
-RESAMPLE_D1_TARGETS = frozenset({"weekly", "monthly"})
+RESAMPLE_H1_TARGETS = frozenset({"240", "D"})
+RESAMPLE_D1_TARGETS = frozenset({"W", "M"})
 
 # NY-close 锚当前支持的目标周期（日界 = 纽约 17:00，跟随美国夏令时）
-RESAMPLE_NY_CLOSE_TARGETS = frozenset({"4h"})
+RESAMPLE_NY_CLOSE_TARGETS = frozenset({"240"})
 
 # 周日短桩判据：周日日线成交量不超过前一日的这个比例，才视为周开盘的两小时残棒。
 # 加密品种周日照常交易，成交量与平日同量级，因此整根保留。
@@ -43,13 +43,13 @@ def _bin_starts(index_utc: pd.DatetimeIndex, target: str) -> pd.DatetimeIndex:
     - weekly：ISO 周锚（周一 00:00）；monthly：自然月 1 日 00:00
     """
     local = index_utc.tz_convert(timezone.utc).tz_localize(None)
-    if target == "daily":
+    if target == "D":
         return local.normalize()
-    if target == "4h":
+    if target == "240":
         return local.normalize() + pd.to_timedelta(local.hour // 4 * 4, unit="h")
-    if target == "weekly":
+    if target == "W":
         return local.normalize() - pd.to_timedelta(local.weekday, unit="D")
-    if target == "monthly":
+    if target == "M":
         return local.to_period("M").start_time
     raise ValueError(f"unsupported resample target: {target!r}")
 
