@@ -20,13 +20,13 @@ from .symbols import instrument_id
 logger = logging.getLogger("mt5.aggregator")
 
 # 各周期重采样取源根数（覆盖快照尾部 2 根目标桶 + 边界余量）
-_H1_FETCH_COUNTS = {"4h": 10, "daily": 54}
-_D1_FETCH_COUNTS = {"weekly": 14, "monthly": 62}
+_H1_FETCH_COUNTS = {"240": 10, "D": 54}
+_D1_FETCH_COUNTS = {"W": 14, "M": 62}
 
 # 周期秒数（状态判定/退避参考）
 _PERIOD_SECONDS = {
-    "1min": 60, "5min": 300, "15min": 900, "30min": 1800,
-    "60min": 3600, "4h": 14400, "daily": 86400, "weekly": 604800, "monthly": 2592000,
+    "1": 60, "5": 300, "15": 900, "30": 1800,
+    "60": 3600, "240": 14400, "D": 86400, "W": 604800, "M": 2592000,
 }
 
 
@@ -147,11 +147,11 @@ class Aggregator:
         # europe-traditional 4h 与 aligned 同走 H1 重采样，但用 NY-close 日界
         # （对齐主流经纪商 4h 收线时间）；merge_sunday_bars 仅适用于日线。
         ny_close_4h = (
-            bar_aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and period == "4h"
+            bar_aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and period == "240"
         )
         plan = "h1" if ny_close_4h else _aligned_plan(period, align_enabled)
         anchor = "ny_close" if ny_close_4h else "utc"
-        merge_sunday = bar_aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and period == "daily"
+        merge_sunday = bar_aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and period == "D"
         wake = asyncio.Event()
         self._wake[key] = wake
         quiet = 0
@@ -242,11 +242,11 @@ class Aggregator:
         offset = await self._clock.ensure_fresh()
         if plan == "h1":
             count = _H1_FETCH_COUNTS[period]
-            raw = await self._gateway.copy_rates_from_pos(symbol, "60min", count)
+            raw = await self._gateway.copy_rates_from_pos(symbol, "60", count)
             aligned = align.resample(raw, period, offset, anchor=anchor)
         elif plan == "d1":
             count = _D1_FETCH_COUNTS[period]
-            raw = await self._gateway.copy_rates_from_pos(symbol, "daily", count)
+            raw = await self._gateway.copy_rates_from_pos(symbol, "D", count)
             aligned = align.resample(raw, period, offset, anchor=anchor)
         else:
             raw = await self._gateway.copy_rates_from_pos(symbol, period, self._settings.snapshot_bars)

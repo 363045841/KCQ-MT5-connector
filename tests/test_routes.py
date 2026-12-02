@@ -34,7 +34,7 @@ def test_probe_reports_online_with_alignment(client: TestClient):
     assert body["data"]["status"] == "online"
     assert body["data"]["alignment"]["enabled"] is True  # 默认对齐开启（UTC）
     assert body["data"]["alignment"]["anchor"] == "UTC"
-    assert body["data"]["capabilities"]["bars"]["periods"][0] == "1min"
+    assert body["data"]["capabilities"]["bars"]["periods"][0] == "1"
     assert body["data"]["capabilities"]["liveBars"] is True
     assert "requestId" in body
 
@@ -66,7 +66,7 @@ def test_search_returns_instrument_descriptors(client: TestClient):
     assert item["sessionId"] == "MT5"
     assert item["instrumentType"] == "forex"
     assert item["providerRef"] == {"symbol": "XAUUSD"}
-    assert "4h" in item["capabilities"]["bars"]["periods"]
+    assert "240" in item["capabilities"]["bars"]["periods"]
 
 
 def test_search_rejects_unknown_instrument_type(client: TestClient):
@@ -83,7 +83,7 @@ def test_bars_native_period_applies_measured_offset(fake_gateway: FakeGateway):
     # 服务器领先 UTC 2h：报价 tick 时间 = now-2h → 实测偏移 +120min
     fake_gateway.quote_tick_offset_seconds = 7200
     start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("EURUSD", "60min")] = _h1(start, 5)
+    fake_gateway.rates[("EURUSD", "60")] = _h1(start, 5)
     app = create_app(settings=Settings(), gateway=fake_gateway)
     with TestClient(app) as offset_client:
         resp = offset_client.post(
@@ -91,7 +91,7 @@ def test_bars_native_period_applies_measured_offset(fake_gateway: FakeGateway):
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
-                "period": "60min",
+                "period": "60",
                 "adjustment": "none",
                 "barAggregation": "original",
                 "limit": 10,
@@ -109,7 +109,7 @@ def test_bars_native_period_applies_measured_offset(fake_gateway: FakeGateway):
 def test_bars_daily_aligned_resamples_on_utc_boundary(fake_gateway: FakeGateway):
     # 对齐开启：daily 自 H1 按 UTC 自然日重采样
     start = datetime(2026, 8, 16, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "60min")] = _h1(start, 72)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(start, 72)
     app = create_app(settings=Settings(), gateway=fake_gateway)
     with TestClient(app) as daily_client:
         resp = daily_client.post(
@@ -117,7 +117,7 @@ def test_bars_daily_aligned_resamples_on_utc_boundary(fake_gateway: FakeGateway)
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:XAUUSD", "symbol": "XAUUSD", "exchange": "MT5"},
-                "period": "daily",
+                "period": "D",
                 "adjustment": "none",
                 "barAggregation": "aligned",
                 "limit": 10,
@@ -136,7 +136,7 @@ def test_bars_europe_traditional_merges_sunday(client, fake_gateway: FakeGateway
     """europe-traditional：UTC 周日短棒并入下一根周一，回显口径字段。"""
     sunday = datetime(2026, 3, 8, 0, 0, tzinfo=UTC)
     monday = datetime(2026, 3, 9, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "daily")] = [
+    fake_gateway.rates[("XAUUSD", "D")] = [
         Bar(_ms(sunday), 10.0, 10.6, 9.8, 10.4, 5.0, 0.0),
         Bar(_ms(monday), 10.5, 11.2, 10.2, 11.0, 300.0, 0.0),
     ]
@@ -146,7 +146,7 @@ def test_bars_europe_traditional_merges_sunday(client, fake_gateway: FakeGateway
         json={
             "sourceId": "mt5",
             "instrument": {"id": "mt5:XAUUSD", "symbol": "XAUUSD", "exchange": "MT5"},
-            "period": "daily",
+            "period": "D",
             "adjustment": "none",
             "barAggregation": "europe-traditional",
             "limit": 10,
@@ -181,7 +181,7 @@ def test_bars_rejects_aligned_when_alignment_disabled(fake_gateway: FakeGateway)
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:XAUUSD", "symbol": "XAUUSD", "exchange": "MT5"},
-                "period": "daily",
+                "period": "D",
                 "adjustment": "none",
                 "barAggregation": "aligned",
                 "limit": 10,
@@ -209,7 +209,7 @@ def test_bars_rejects_unsupported_period_and_adjustment(client: TestClient):
     assert resp_period.json()["error"]["code"] == "UNSUPPORTED_CAPABILITY"
 
     resp_adj = client.post(
-        "/api/v1/market-data/bars", json={**base, "period": "daily", "adjustment": "qfq"}
+        "/api/v1/market-data/bars", json={**base, "period": "D", "adjustment": "qfq"}
     )
     assert resp_adj.status_code == 400
     assert resp_adj.json()["error"]["code"] == "UNSUPPORTED_CAPABILITY"
@@ -217,7 +217,7 @@ def test_bars_rejects_unsupported_period_and_adjustment(client: TestClient):
 
 def test_bars_before_timestamp_pagination(fake_gateway: FakeGateway):
     start = datetime(2026, 8, 10, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("EURUSD", "60min")] = _h1(start, 48)
+    fake_gateway.rates[("EURUSD", "60")] = _h1(start, 48)
     app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
     with TestClient(app) as page_client:
         resp = page_client.post(
@@ -225,7 +225,7 @@ def test_bars_before_timestamp_pagination(fake_gateway: FakeGateway):
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
-                "period": "60min",
+                "period": "60",
                 "adjustment": "none",
                 "barAggregation": "original",
                 "limit": 2,
@@ -244,7 +244,7 @@ def test_bars_before_timestamp_pagination(fake_gateway: FakeGateway):
 
 def test_stream_emits_snapshot_frame(fake_gateway: FakeGateway):
     start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "60min")] = _h1(start, 5)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(start, 5)
     app = create_app(settings=Settings(), gateway=fake_gateway)
     start_msg, body = asyncio.run(_first_sse_chunk(app))
 
@@ -262,7 +262,7 @@ def test_stream_emits_snapshot_frame(fake_gateway: FakeGateway):
 def test_stream_preserves_symbol_case(fake_gateway: FakeGateway):
     # MT5 品种名大小写敏感：请求的品种名必须原样交给网关，大小写归一取不到数据
     start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSDm", "60min")] = _h1(start, 5)
+    fake_gateway.rates[("XAUUSDm", "60")] = _h1(start, 5)
     app = create_app(settings=Settings(), gateway=fake_gateway)
     _, body = asyncio.run(_first_sse_chunk(app, symbol="XAUUSDm"))
 
@@ -283,7 +283,7 @@ async def _first_sse_chunk(app, symbol: str = "XAUUSD"):
         "scheme": "http",
         "path": "/api/v1/market-data/sources/mt5/stream",
         "raw_path": b"/api/v1/market-data/sources/mt5/stream",
-        "query_string": f"instruments=mt5:{symbol}&period=60min&barAggregation=original".encode(),
+        "query_string": f"instruments=mt5:{symbol}&period=60&barAggregation=original".encode(),
         "root_path": "",
         "server": ("test", 80),
         "client": ("test", 1234),
@@ -355,7 +355,7 @@ def test_bars_weekend_gaps_do_not_trigger_exhausted(fake_gateway: FakeGateway):
             bars.append(Bar(_ms(cursor), 1.0, 2.0, 0.5, 1.5, 100, 0.0))
         cursor += timedelta(hours=1)
     generated = len(bars)
-    fake_gateway.rates[("EURUSD", "60min")] = bars
+    fake_gateway.rates[("EURUSD", "60")] = bars
     app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
     with TestClient(app) as page_client:
         resp = page_client.post(
@@ -363,7 +363,7 @@ def test_bars_weekend_gaps_do_not_trigger_exhausted(fake_gateway: FakeGateway):
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
-                "period": "60min",
+                "period": "60",
                 "adjustment": "none",
                 "barAggregation": "original",
                 "limit": 1000,
@@ -382,7 +382,7 @@ def test_bars_sparse_history_still_exhausted(fake_gateway: FakeGateway):
     """窗口覆盖占比 <= 阈值（数据真的稀疏/见底）时维持 exhausted 语义。"""
     # 100 根紧贴游标左侧（窗口内），覆盖占比 ~9.5%（< 0.5）——历史确实见底
     start = datetime(2026, 8, 1, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("EURUSD", "60min")] = _h1(start, 100)
+    fake_gateway.rates[("EURUSD", "60")] = _h1(start, 100)
     app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
     with TestClient(app) as page_client:
         resp = page_client.post(
@@ -390,7 +390,7 @@ def test_bars_sparse_history_still_exhausted(fake_gateway: FakeGateway):
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
-                "period": "60min",
+                "period": "60",
                 "adjustment": "none",
                 "barAggregation": "original",
                 "limit": 1000,
@@ -409,7 +409,7 @@ def test_bars_default_aggregation_follows_brand(fake_gateway: FakeGateway):
     """缺省 barAggregation 按品牌解析：Exness 默认修正口径，非 Exness 默认原生；显式传值覆盖默认。"""
     sunday = datetime(2026, 3, 8, 0, 0, tzinfo=UTC)
     monday = datetime(2026, 3, 9, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "daily")] = [
+    fake_gateway.rates[("XAUUSD", "D")] = [
         Bar(_ms(sunday), 10.0, 10.6, 9.8, 10.4, 5.0, 0.0),
         Bar(_ms(monday), 10.5, 11.2, 10.2, 11.0, 300.0, 0.0),
     ]
@@ -418,7 +418,7 @@ def test_bars_default_aggregation_follows_brand(fake_gateway: FakeGateway):
         payload = {
             "sourceId": "mt5",
             "instrument": {"id": "mt5:XAUUSD", "symbol": "XAUUSD", "exchange": "MT5"},
-            "period": "daily",
+            "period": "D",
             "adjustment": "none",
             "limit": 10,
         }
@@ -456,7 +456,7 @@ def test_bars_rejects_aligned_when_alignment_disabled(fake_gateway: FakeGateway)
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:XAUUSD", "symbol": "XAUUSD", "exchange": "MT5"},
-                "period": "daily",
+                "period": "D",
                 "adjustment": "none",
                 "barAggregation": "aligned",
                 "limit": 10,
@@ -484,7 +484,7 @@ def test_bars_rejects_unsupported_period_and_adjustment(client: TestClient):
     assert resp_period.json()["error"]["code"] == "UNSUPPORTED_CAPABILITY"
 
     resp_adj = client.post(
-        "/api/v1/market-data/bars", json={**base, "period": "daily", "adjustment": "qfq"}
+        "/api/v1/market-data/bars", json={**base, "period": "D", "adjustment": "qfq"}
     )
     assert resp_adj.status_code == 400
     assert resp_adj.json()["error"]["code"] == "UNSUPPORTED_CAPABILITY"
@@ -492,7 +492,7 @@ def test_bars_rejects_unsupported_period_and_adjustment(client: TestClient):
 
 def test_bars_before_timestamp_pagination(fake_gateway: FakeGateway):
     start = datetime(2026, 8, 10, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("EURUSD", "60min")] = _h1(start, 48)
+    fake_gateway.rates[("EURUSD", "60")] = _h1(start, 48)
     app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
     with TestClient(app) as page_client:
         resp = page_client.post(
@@ -500,7 +500,7 @@ def test_bars_before_timestamp_pagination(fake_gateway: FakeGateway):
             json={
                 "sourceId": "mt5",
                 "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
-                "period": "60min",
+                "period": "60",
                 "adjustment": "none",
                 "barAggregation": "original",
                 "limit": 2,
@@ -519,7 +519,7 @@ def test_bars_before_timestamp_pagination(fake_gateway: FakeGateway):
 
 def test_stream_emits_snapshot_frame(fake_gateway: FakeGateway):
     start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "60min")] = _h1(start, 5)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(start, 5)
     app = create_app(settings=Settings(), gateway=fake_gateway)
     start_msg, body = asyncio.run(_first_sse_chunk(app))
 
@@ -537,7 +537,7 @@ def test_stream_emits_snapshot_frame(fake_gateway: FakeGateway):
 def test_stream_preserves_symbol_case(fake_gateway: FakeGateway):
     # MT5 品种名大小写敏感：请求的品种名必须原样交给网关，大小写归一取不到数据
     start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSDm", "60min")] = _h1(start, 5)
+    fake_gateway.rates[("XAUUSDm", "60")] = _h1(start, 5)
     app = create_app(settings=Settings(), gateway=fake_gateway)
     _, body = asyncio.run(_first_sse_chunk(app, symbol="XAUUSDm"))
 
@@ -558,7 +558,7 @@ async def _first_sse_chunk(app, symbol: str = "XAUUSD"):
         "scheme": "http",
         "path": "/api/v1/market-data/sources/mt5/stream",
         "raw_path": b"/api/v1/market-data/sources/mt5/stream",
-        "query_string": f"instruments=mt5:{symbol}&period=60min&barAggregation=original".encode(),
+        "query_string": f"instruments=mt5:{symbol}&period=60&barAggregation=original".encode(),
         "root_path": "",
         "server": ("test", 80),
         "client": ("test", 1234),
@@ -617,14 +617,14 @@ def test_bars_europe_traditional_4h_resamples_on_ny_close_boundary(client, fake_
     """europe-traditional 4h：自 H1 按 NY-close 日界（EST 22:00 UTC）聚合，非 UTC 0/4 边界。"""
     # 冬令时（1 月）：NY 日界 17:00 EST = 22:00 UTC；从 22:00 UTC 起 7 根 H1 跨两个 4h 桶
     start = datetime(2026, 1, 5, 22, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "60min")] = _h1(start, 7)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(start, 7)
 
     resp = client.post(
         "/api/v1/market-data/bars",
         json={
             "sourceId": "mt5",
             "instrument": {"id": "mt5:XAUUSD", "symbol": "XAUUSD", "exchange": "MT5"},
-            "period": "4h",
+            "period": "240",
             "adjustment": "none",
             "barAggregation": "europe-traditional",
             "limit": 10,
@@ -645,7 +645,7 @@ def test_bars_europe_traditional_4h_resamples_on_ny_close_boundary(client, fake_
 
 def test_bars_europe_traditional_intraday_keeps_sunday_bars(client, fake_gateway: FakeGateway):
     """europe-traditional 日内周期（60min）：周日/周一交界棒保留原样，不做日线式合并。"""
-    fake_gateway.rates[("XAUUSD", "60min")] = [
+    fake_gateway.rates[("XAUUSD", "60")] = [
         Bar(_ms(datetime(2026, 3, 8, 23, 0, tzinfo=UTC)), 10.0, 10.5, 9.9, 10.2, 30.0, 0.0),
         Bar(_ms(datetime(2026, 3, 9, 0, 0, tzinfo=UTC)), 10.2, 10.8, 10.1, 10.6, 200.0, 0.0),
     ]
@@ -655,7 +655,7 @@ def test_bars_europe_traditional_intraday_keeps_sunday_bars(client, fake_gateway
         json={
             "sourceId": "mt5",
             "instrument": {"id": "mt5:XAUUSD", "symbol": "XAUUSD", "exchange": "MT5"},
-            "period": "60min",
+            "period": "60",
             "adjustment": "none",
             "barAggregation": "europe-traditional",
             "limit": 10,
@@ -676,7 +676,7 @@ def _cal_body(symbol: str, anchor: int, count: int) -> dict:
     return {
         "sourceId": "mt5",
         "instrument": {"id": f"mt5:{symbol}", "symbol": symbol, "exchange": "MT5"},
-        "period": "60min",
+        "period": "60",
         "adjustment": "none",
         "anchorTimestamp": anchor,
         "count": count,
@@ -800,15 +800,15 @@ async def _collect_sse(app, path: str, query: str, complete, timeout: float = 5.
 
 def test_stream_serves_multiple_instruments(fake_gateway: FakeGateway):
     start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "60min")] = _h1(start, 5)
-    fake_gateway.rates[("EURUSD", "60min")] = _h1(start, 5)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(start, 5)
+    fake_gateway.rates[("EURUSD", "60")] = _h1(start, 5)
     app = create_app(settings=Settings(), gateway=fake_gateway)
 
     body = asyncio.run(
         _collect_sse(
             app,
             "/api/v1/market-data/sources/mt5/stream",
-            "instruments=mt5:XAUUSD,mt5:EURUSD&period=60min&barAggregation=original",
+            "instruments=mt5:XAUUSD,mt5:EURUSD&period=60&barAggregation=original",
             lambda text: text.count('"type": "snapshot"') == 2,
         )
     )
@@ -819,7 +819,7 @@ def test_stream_serves_multiple_instruments(fake_gateway: FakeGateway):
 
 def test_quotes_project_latest_and_previous_close(fake_gateway: FakeGateway):
     day = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "daily")] = [
+    fake_gateway.rates[("XAUUSD", "D")] = [
         Bar(_ms(day), 1, 2, 0.5, 10, 100, 0),
         Bar(_ms(day + timedelta(days=1)), 1, 2, 0.5, 11, 100, 0),
     ]
