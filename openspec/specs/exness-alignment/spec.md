@@ -61,3 +61,58 @@ OHLCV 按桶聚合（open=first, high=max, low=min, close=last, volume/turnover=
 
 - **WHEN** 分别对齐 XAUUSD（forex）与 BTCUSD（crypto）的同段 H1
 - **THEN** 两者 4h 边界均为 {00,04,08,12,16,20} UTC，日线边界均为 00:00 UTC
+
+### Requirement: 聚合模式不影响 UTC 校正
+
+服务器伪 UTC 到真 UTC 的偏移校正 SHALL 对 `original` 与 `aligned` 两种聚合模式均执行。
+`barAggregation=original` 仅表示保留 MT5 原生周期边界；它不得被解释为关闭 UTC 校正。
+
+#### Scenario: original 日线
+
+- **WHEN** 请求或订阅 `barAggregation=original` 的日线
+- **THEN** 输出时间戳已完成服务器偏移校正
+- **THEN** 输出不经过 H1 重采样
+
+### Requirement: NY-close 锚跨夏令时落在真实墙钟边界
+
+`europe-traditional` 的 4h 分桶 SHALL 以纽约墙钟 17:00 为日界锚：日归属按样本的纽约
+墙钟判定（17:00 前属前一交易日），日界锚 SHALL 由该交易日纽约墙钟 17:00 直接取时区
+得到，不得用绝对时间加法从午夜推算，也不得用绝对 24 小时减一天回退日归属。
+槽序 SHALL 在绝对时间域按 4 小时累加，输出 SHALL 为 UTC 桶边界毫秒。
+
+#### Scenario: 夏令时结束后槽位等距
+
+- **WHEN** 输入自 2026-11-01 22:00 UTC 起的连续 H1（美国夏令时结束后的首个交易日）
+- **THEN** 4h 桶起始 SHALL 为 22:00、02:00、06:00、10:00 UTC
+- **THEN** 除序列末尾不足若干根外，相邻桶起始间隔 SHALL 均为 4 小时
+
+#### Scenario: 夏令时开始只有一个过渡桶
+
+- **WHEN** 输入自 2026-03-08 14:00 UTC 起的连续 12 根 H1（美国夏令时开始日）
+- **THEN** 4h 桶起始 SHALL 为 14:00、18:00、21:00、01:00 UTC
+- **THEN** 仅 18:00 桶跨度为 3 小时，其余桶 SHALL 为 4 小时或序列末尾自然截断
+
+### Requirement: europe-traditional 的交易日锚跟随纽约收盘
+
+`europe-traditional` 的日线 SHALL 对非加密品种自 H1 按纽约 17:00 日界聚合
+（跟随美国夏令时：冬令时桶起点 = 22:00 UTC、夏令时 = 21:00 UTC）；桶起点即该交易日
+首根 H1 所在时刻，周开盘（经纪商周日开盘 2 小时）SHALL NOT 单独占一根日线。
+加密品种（24/7，周日为完整交易日）SHALL 保持原生日线透传，不套用该锚。
+REST 与 SSE 的同一聚合模式 SHALL 使用同一日界；报价基准查询 SHALL 复用同一分派，
+确保昨收与日线序列边界一致。
+
+#### Scenario: 外汇日线按纽约收盘切分
+
+- **WHEN** 请求 XAUUSD `period=D` 且 `barAggregation=europe-traditional`
+- **THEN** 每根日线的时间戳 SHALL 等于该交易日的纽约 17:00 对应的真 UTC 时刻
+- **THEN** 周开盘至次日纽约收盘之间的 H1 SHALL 聚合进同一根日线
+
+#### Scenario: 加密品种不套锚
+
+- **WHEN** 请求 BTCUSD `period=D` 且 `barAggregation=europe-traditional`
+- **THEN** 序列 SHALL 与原生日线一致（时间戳为 UTC 零点，周日 bar 保留）
+
+#### Scenario: 夏令时切换日
+
+- **WHEN** 输入跨越美国夏令时切换日的连续 H1
+- **THEN** 桶起点 SHALL 落在真实的纽约 17:00（切换后自动变 1 小时），不出现短桶拼接错误

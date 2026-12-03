@@ -33,8 +33,9 @@
 
 系统 SHALL 提供 `POST /api/v1/market-data/instruments/search`：sourceId 必须为 `mt5`，
 instrumentTypes 必须是协议枚举子集（否则 400 INVALID_REQUEST）；命中项映射为
-InstrumentDescriptor（id=`mt5:<SYMBOL>`、sessionId=`MT5`、providerRef=`{symbol}`、
-tickSize/lotSize 来自终端元数据）。终端不可用时 SHALL 返回 502 UPSTREAM_UNAVAILABLE。
+InstrumentDescriptor（id=`mt5:<SYMBOL>`、providerRef=`{symbol}`、tickSize/lotSize 来自
+终端元数据）。`sessionId` SHALL 按市场模型声明为 `MT5-CRYPTO`（加密，UTC 自然日）或
+`MT5-FX`（其余，纽约 17:00 收盘日界）。终端不可用时 SHALL 返回 502 UPSTREAM_UNAVAILABLE。
 
 #### Scenario: 关键字命中
 
@@ -49,15 +50,12 @@ tickSize/lotSize 来自终端元数据）。终端不可用时 SHALL 返回 502 
 ### Requirement: K 线端点游标分页与能力校验
 
 系统 SHALL 提供 `POST /api/v1/market-data/bars`：period/adjustment 不支持时返回
-400 UNSUPPORTED_CAPABILITY；`beforeTimestamp`（UTC 毫秒，排他上界）为空时返回最新一页
-（`copy_rates_from_pos`），非空时经服务器时间轴反向换算取窗口
-（含 ≥48h 前置余量，覆盖周末缺口与重采样桶跨度）。响应 `olderData` SHALL 按
-「窗口覆盖占比」判定 available/exhausted：返回根数达到 limit，或最早返回 bar 与
-`beforeTimestamp` 的覆盖时间超过名义窗口跨度（limit × 周期 + 48h 余量）的 50%
-（`MIN_WINDOW_COVERAGE_RATIO`，吸收周末闭市约 28%、日内低流动性缺口约 2%、节假日
-约 5% 的占比折损）时为 available；覆盖占比不足或返回为空才为 exhausted。
-周末/节假日缺口是市场休市所致而非历史见底，SHALL NOT 因缺口导致的根数不足
-而误判 exhausted。`timezone` 恒为 `UTC`。
+400 `UNSUPPORTED_CAPABILITY`。`beforeTimestamp`（UTC 毫秒，排他上界）为空时返回
+最新一页；非空时经服务器时间轴反向换算取窗口（含 ≥48h 前置余量）。`olderData`
+SHALL 按窗口覆盖占比判定：返回根数达到 limit，或最早 bar 与游标的覆盖时间超过
+名义跨度的 50%（`MIN_WINDOW_COVERAGE_RATIO`，名义跨度 = limit × 周期 + 48h 余量）
+时为 `available`；覆盖不足或为空才为 `exhausted`。周末/节假日缺口是休市所致，
+SHALL NOT 因缺口误判见底。`timezone` 恒为 `UTC`。
 
 #### Scenario: 最新一页
 
@@ -112,3 +110,71 @@ tickSize/lotSize 来自终端元数据）。终端不可用时 SHALL 返回 502 
 
 - **WHEN** probe 或 instruments/search
 - **THEN** capabilities.tradingCalendar 为 true
+
+### Requirement: K 线请求显式声明聚合模式
+
+`barAggregation` SHALL 可选，取值只能为 `original`、`aligned` 或
+`europe-traditional`；缺失时按终端品牌解析缺省口径，非法值由请求体校验拒绝（HTTP 422）。
+响应 SHALL 回显实际生效口径；probe SHALL 上报 `defaultBarAggregation` 与
+`capabilities.bars.barAggregations`。
+
+`original` SHALL 读原生周期并把伪 UTC 转真 UTC，不做重采样。`aligned` SHALL 在
+`ALIGN_UTC=on` 时按 UTC 自然边界重采样，关闭时返回 400 `UNSUPPORTED_CAPABILITY`。
+`europe-traditional` SHALL 对非加密的 `4h`/`D` 自 H1 按纽约 17:00 日界聚合（边界见
+`exness-alignment`），加密原生透传，其余周期等同 `original`。
+
+#### Scenario: 非法聚合模式被拒绝
+
+- **WHEN** 请求 `barAggregation=weekly-close`
+- **THEN** 请求体校验失败，HTTP 状态码 422，序列不返回
+
+#### Scenario: Exness 终端缺省修正口径
+
+- **WHEN** 请求 `period=D` 且未携带 `barAggregation`，终端为 Exness
+- **THEN** 响应回显 `barAggregation=europe-traditional`，日线按纽约 17:00 日界切分
+
+#### Scenario: 非 Exness 终端缺省原生口径
+
+- **WHEN** 请求未携带 `barAggregation`，终端非 Exness
+- **THEN** 响应回显 `barAggregation=original`，序列原样透传
+
+#### Scenario: 显式传值覆盖缺省
+
+- **WHEN** Exness 终端请求携带 `barAggregation=original`
+- **THEN** 返回未修正的原生序列
+
+#### Scenario: 原生周期仍校正 UTC
+
+- **WHEN** 请求 `period=D` 且 `barAggregation=original`
+- **THEN** 系统从 MT5 D1 周期读取数据
+- **THEN** 响应时间戳为服务器伪 UTC 经偏移校正后的真 UTC
+
+#### Scenario: 对齐周期重采样
+
+- **WHEN** 请求 `period=D`、`barAggregation=aligned` 且 `ALIGN_UTC=on`
+- **THEN** 系统从 MT5 H1 周期读取并按 UTC 自然边界重采样
+
+#### Scenario: 对齐模式不可用
+
+- **WHEN** 请求 `barAggregation=aligned` 且 `ALIGN_UTC=off`
+- **THEN** 系统返回 400 `UNSUPPORTED_CAPABILITY`
+
+#### Scenario: 非加密 4h 与日线走 NY-close
+
+- **WHEN** 请求 XAUUSD `period=240` 或 `D` 且 `barAggregation=europe-traditional`
+- **THEN** 系统自 H1 按纽约 17:00 日界聚合，日线时间戳等于该交易日首根 H1 时刻
+
+#### Scenario: 加密品种不套锚
+
+- **WHEN** 请求 BTCUSD `period=D` 且 `barAggregation=europe-traditional`
+- **THEN** 原生日线透传（时间戳为 UTC 零点），不套用 NY-close 日界
+
+#### Scenario: 低周期等同原生
+
+- **WHEN** 请求 `period=15` 且 `barAggregation=europe-traditional`
+- **THEN** 序列与 `original` 一致，仅做真 UTC 转换
+
+#### Scenario: probe 上报缺省口径
+
+- **WHEN** 请求 probe
+- **THEN** 根部 `defaultBarAggregation` 与 `capabilities.bars.barAggregations` 均按上述规则给出
