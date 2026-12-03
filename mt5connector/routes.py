@@ -35,6 +35,7 @@ from .symbols import (
     guess_instrument_type,
     instrument_id,
     search_symbols,
+    session_id_for,
     symbol_from_instrument_id,
 )
 from .ticks import TickAggregator, tick_stream_key
@@ -229,7 +230,7 @@ def _descriptor(meta) -> dict:
         "name": meta.description or meta.name,
         "instrumentType": guess_instrument_type(meta.name),
         "exchange": "MT5",
-        "sessionId": "MT5",
+        "sessionId": session_id_for(meta.name),
         "providerRef": {"symbol": meta.name},
         "capabilities": {
             "bars": {"periods": list(SUPPORTED_PERIODS), "adjustments": list(SUPPORTED_ADJUSTMENTS)},
@@ -307,17 +308,7 @@ async def fetch_bars(body: BarRequest, request: Request):
         aggregation = _resolve_aggregation(gateway, body.barAggregation)
         if aggregation == ALIGNED_BAR_AGGREGATION and not _alignment_enabled(settings):
             return _error("UNSUPPORTED_CAPABILITY", "aligned bar aggregation is unavailable", 400)
-        # europe-traditional：4h 自 H1 按 NY-close 日界聚合（对齐主流经纪商 4h 收线时间）；
-        # daily 保留「原生透传 + 周日短棒并入周一」；其余周期原生透传不修正。
-        # merge_sunday_bars 仅适用于日线序列——日内周期（1h/4h 等）周日/周一交界的
-        # 相邻棒并入会破坏时间轴，禁止无差别套用。
-        if aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and body.period == "240":
-            bars = await _load_series(gateway, body, "ny_close", offset)
-        else:
-            mode = "utc" if aggregation == ALIGNED_BAR_AGGREGATION else "none"
-            bars = await _load_series(gateway, body, mode, offset)
-            if aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and body.period == "D":
-                bars = align.merge_sunday_bars(bars)
+        bars = await _load_by_aggregation(gateway, body, aggregation, offset)
     except Exception as exc:  # noqa: BLE001 — 终端/品种错误统一 502
         return _error("UPSTREAM_UNAVAILABLE", str(exc), 502)
 
@@ -398,6 +389,31 @@ def _resolve_aggregation(gateway: Mt5Gateway, value: BarAggregation | None) -> B
         if getattr(gateway, "is_exness", False)
         else ORIGINAL_BAR_AGGREGATION
     )
+
+
+async def _load_by_aggregation(
+    gateway: Mt5Gateway,
+    body: BarRequest,
+    aggregation: str,
+    offset: int,
+) -> list[Bar]:
+    """按聚合口径取一段序列；REST 与报价基准共用，两处必须看到同一套边界。
+
+    europe-traditional：非加密品种的 4h 与日线自 H1 按 NY-close 日界聚合，
+    对齐主流经纪商的收线与交易日——周开盘（纽约 17:00）落在日界上，周日只有 2 小时，
+    天然属于当天完整的交易日，不需要再单独合并短棒。
+    加密 24/7 的周日是完整交易日，任何周期都原生透传，不做修正。
+    """
+    crypto = guess_instrument_type(body.instrument.symbol) == "crypto"
+    ny_close = (
+        aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION
+        and not crypto
+        and body.period in ("240", "D")
+    )
+    if ny_close:
+        return await _load_series(gateway, body, "ny_close", offset)
+    mode = "utc" if aggregation == ALIGNED_BAR_AGGREGATION else "none"
+    return await _load_series(gateway, body, mode, offset)
 
 
 async def _load_series(
@@ -592,9 +608,7 @@ async def quotes(instruments: str, request: Request):
             barAggregation=aggregation,
         )
         try:
-            seeded = await _load_series(gateway, body, "none", offset)
-            if aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION:
-                seeded = align.merge_sunday_bars(seeded)
+            seeded = await _load_by_aggregation(gateway, body, aggregation, offset)
         except Exception:  # noqa: BLE001 — 基准缺一根仍可由后续实时帧补足
             continue
         projection.seed(instrument_id_value, seeded)

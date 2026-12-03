@@ -219,8 +219,54 @@ class TestNyClose4hResample:
         assert len(out) >= 5
         assert all(b.volume > 0 for b in out)
 
-    def test_ny_close_rejects_non_4h_target(self):
+    def test_dst_end_keeps_4h_slots(self):
+        # 2026-11-01 夏令时结束：日界从 17:00 EDT（21:00 UTC）切到 17:00 EST（22:00 UTC），
+        # 周日开市后的槽位必须仍是 22:00/02:00/06:00，不能出现 1h/3h 短桶。
+        bars = _h1(datetime(2026, 11, 1, 22, 0, tzinfo=UTC), 13)
+        out = resample(bars, "240", 0, anchor="ny_close")
+        assert [b.time_ms for b in out] == [
+            _ms(datetime(2026, 11, 1, 22, 0, tzinfo=UTC)),
+            _ms(datetime(2026, 11, 2, 2, 0, tzinfo=UTC)),
+            _ms(datetime(2026, 11, 2, 6, 0, tzinfo=UTC)),
+            _ms(datetime(2026, 11, 2, 10, 0, tzinfo=UTC)),
+        ]
+        assert [b.volume for b in out] == [400, 400, 400, 100]
+
+    def test_dst_start_has_single_short_bucket(self):
+        # 2026-03-08 夏令时开始：日界从 17:00 EST（22:00 UTC）切到 17:00 EDT（21:00 UTC），
+        # 只有跨越切换点的那一桶变 3 小时，其余仍是 4 小时。
+        bars = _h1(datetime(2026, 3, 8, 14, 0, tzinfo=UTC), 12)
+        out = resample(bars, "240", 0, anchor="ny_close")
+        assert [b.time_ms for b in out] == [
+            _ms(datetime(2026, 3, 8, 14, 0, tzinfo=UTC)),
+            _ms(datetime(2026, 3, 8, 18, 0, tzinfo=UTC)),
+            _ms(datetime(2026, 3, 8, 21, 0, tzinfo=UTC)),
+            _ms(datetime(2026, 3, 9, 1, 0, tzinfo=UTC)),
+        ]
+        assert [b.volume for b in out] == [400, 300, 400, 100]
+
+    def test_daily_boundaries_winter(self):
+        # 冬令时：交易日界 = 纽约 17:00 EST = 22:00 UTC；一天 24 根 H1 合成一根日线
+        bars = _h1(datetime(2026, 1, 5, 22, 0, tzinfo=UTC), 24)
+        out = resample(bars, "D", 0, anchor="ny_close")
+        assert [b.time_ms for b in out] == [_ms(datetime(2026, 1, 5, 22, 0, tzinfo=UTC))]
+        assert out[0].volume == 2400
+
+    def test_daily_boundaries_summer(self):
+        # 夏令时：交易日界 = 纽约 17:00 EDT = 21:00 UTC
+        bars = _h1(datetime(2026, 8, 3, 21, 0, tzinfo=UTC), 24)
+        out = resample(bars, "D", 0, anchor="ny_close")
+        assert [b.time_ms for b in out] == [_ms(datetime(2026, 8, 3, 21, 0, tzinfo=UTC))]
+
+    def test_sunday_open_belongs_to_first_trading_day(self):
+        # 周开盘（周日 22:00 UTC = 周日 17:00 EST）落在日界上，整段属于周一那个交易日；
+        # 这正是「周日短棒」消失的机制：它不再自成一根日线。
+        bars = _h1(datetime(2026, 1, 4, 22, 0, tzinfo=UTC), 6)
+        out = resample(bars, "D", 0, anchor="ny_close")
+        assert [b.time_ms for b in out] == [_ms(datetime(2026, 1, 4, 22, 0, tzinfo=UTC))]
+
+    def test_ny_close_rejects_unsupported_target(self):
         import pytest
 
         with pytest.raises(ValueError):
-            resample(_h1(datetime(2026, 1, 5, 22, 0, tzinfo=UTC), 30), "D", 0, anchor="ny_close")
+            resample(_h1(datetime(2026, 1, 5, 22, 0, tzinfo=UTC), 30), "W", 0, anchor="ny_close")

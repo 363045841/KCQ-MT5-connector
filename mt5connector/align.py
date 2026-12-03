@@ -3,9 +3,10 @@
 # 锚规则（对齐决策）：
 # - aligned 口径锚恒为 UTC，不随品种类别或环境配置变化。
 #   券商服务器时区是发布渠道的私有约定，属于需要换算掉的噪声，不是对齐目标。
-# - europe-traditional 口径的 4h 使用 NY-close 锚（纽约 17:00 为日界，跟随美国 DST），
-#   与主流外汇经纪商（GMT+2/+3 New York close 服务器时间）的 4h 边界对齐；
-#   日级仍为「UTC 日线透传 + 周日短棒并入周一」（merge_sunday_bars）。
+# - europe-traditional 口径的 4h 与日线使用 NY-close 锚（纽约 17:00 为日界，跟随美国 DST），
+#   与主流外汇经纪商（New York close）的收线与交易日对齐：周开盘落在这个日界之后，
+#   周日只有 2 小时的数据天然属于当天完整的交易日，不再需要单独合并短棒。
+#   加密 24/7 不走这条锚，由调用方按品种类型分派为原生日界。
 
 from __future__ import annotations
 
@@ -22,8 +23,10 @@ from .frames import Bar
 RESAMPLE_H1_TARGETS = frozenset({"240", "D"})
 RESAMPLE_D1_TARGETS = frozenset({"W", "M"})
 
-# NY-close 锚当前支持的目标周期（日界 = 纽约 17:00，跟随美国夏令时）
-RESAMPLE_NY_CLOSE_TARGETS = frozenset({"240"})
+# NY-close 锚支持的目标周期：4h 与日线（日界 = 纽约 17:00，跟随美国夏令时）。
+# 外汇/金属/指数在纽约 17:00 收盘，周开盘正好落在这个日界之后，周日短棒因此天然并入
+# 当天完整的交易日；加密 24/7 仍按 UTC 日界，由调用方按品种类型分派。
+RESAMPLE_NY_CLOSE_TARGETS = frozenset({"240", "D"})
 
 # 周日短桩判据：周日日线成交量不超过前一日的这个比例，才视为周开盘的两小时残棒。
 # 加密品种周日照常交易，成交量与平日同量级，因此整根保留。
@@ -54,16 +57,32 @@ def _bin_starts(index_utc: pd.DatetimeIndex, target: str) -> pd.DatetimeIndex:
     raise ValueError(f"unsupported resample target: {target!r}")
 
 
-def _ny_close_bin_starts_4h(index_utc: pd.DatetimeIndex) -> pd.DatetimeIndex:
-    """NY-close 口径 4h 分桶：纽约 17:00 为日界，自日界起每 4 小时一桶。
+def _ny_session_days(index_utc: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """样本所属交易日的纽约 17:00 日界（tz-aware，纽约时区）。
 
-    全程 tz-aware 域运算（无 naive localize 歧义）：样本换算纽约墙钟判定日归属
-    （17:00 前属前一交易日），锚 + 槽序在绝对时间域计算。槽加法为墙钟语义——
-    DST 切换日的 UTC 桶宽自然突变 ±1h，与传统经纪商服务器墙钟行为一致。
+    日归属按样本的纽约墙钟判定（17:00 前属前一交易日）；日界锚用**墙钟语义**
+    构造——先取纽约当日的朴素 17:00 再本地化，美国夏令时切换日才不会算早 1 小时。
     """
     ny = index_utc.tz_convert(_NY_TZ)
     before_anchor = (ny.hour < 17).astype(int)
-    anchor = ny.normalize() + pd.Timedelta(hours=17) - pd.to_timedelta(before_anchor, unit="D")
+    # 日归属整天在**朴素纽约墙钟**域计算：tz-aware 下减 24h 是绝对时间减法，
+    # 跨 DST 的午夜会落到 01:00，锚随之后移 1 小时（切换日出现 1h/3h 短桶）。
+    session_day = ny.tz_localize(None).normalize() - pd.to_timedelta(before_anchor, unit="D")
+    return (session_day + pd.Timedelta(hours=17)).tz_localize(_NY_TZ)
+
+
+def _ny_close_bin_starts(index_utc: pd.DatetimeIndex, target: str) -> pd.DatetimeIndex:
+    """NY-close 口径分桶：纽约 17:00 为日界。
+
+    - `D`：桶起点就是日界本身（做出的日线时间戳 = 该交易日的纽约 17:00，冬令时 22:00 UTC、夏令时 21:00 UTC）
+    - `240`：自日界起每 4 小时一槽；槽序在绝对时间域累加，切换日后自动落到新的 UTC 边界
+    """
+    anchor = _ny_session_days(index_utc)
+    if target == "D":
+        return anchor.tz_convert(timezone.utc).tz_localize(None)
+    if target != "240":
+        raise ValueError(f"ny_close anchor unsupported target: {target!r}")
+    ny = index_utc.tz_convert(_NY_TZ)
     slot = anchor + pd.to_timedelta(
         ((ny - anchor) // pd.Timedelta(hours=4)).astype(int) * 4, unit="h"
     )
@@ -77,14 +96,14 @@ def resample(
 
     输入必须升序；输出时间戳为桶边界毫秒（naive UTC 墙钟），OHLCV 按桶聚合。
     anchor="utc"（默认）按 UTC 自然边界；anchor="ny_close" 按纽约 17:00 日界
-    （仅 4h，europe-traditional 口径对齐主流经纪商 4h 收线时间）。
+    （4h 与日线，europe-traditional 口径对齐主流经纪商的收线与交易日）。
     """
     if not bars:
         return []
     if anchor == "ny_close":
         if target not in RESAMPLE_NY_CLOSE_TARGETS:
             raise ValueError(f"ny_close anchor unsupported target: {target!r}")
-        bin_starts = _ny_close_bin_starts_4h
+        bin_starts = lambda idx: _ny_close_bin_starts(idx, target)  # noqa: E731 — 目标周期分派
     elif anchor == "utc":
         bin_starts = lambda idx: _bin_starts(idx, target)  # noqa: E731 — 逐锚点分派
     else:

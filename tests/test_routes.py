@@ -27,6 +27,13 @@ def _h1(start: datetime, hours: int) -> list[Bar]:
     ]
 
 
+
+def _flat_h1(start: datetime, close: float, hours: int = 24) -> list[Bar]:
+    """定收盘价的连续 H1；用于按交易日边界压成日线时断言确定值。"""
+    return [
+        Bar(_ms(start + timedelta(hours=i)), 1.0, 2.0, 0.5, close, 100, 0.0)
+        for i in range(hours)
+    ]
 def test_probe_reports_online_with_alignment(client: TestClient):
     resp = client.get("/api/v1/market-data/sources/mt5/probe")
 
@@ -64,7 +71,7 @@ def test_search_returns_instrument_descriptors(client: TestClient):
     item = items[0]
     assert item["symbol"] == "XAUUSD"
     assert item["sourceId"] == "mt5"
-    assert item["sessionId"] == "MT5"
+    assert item["sessionId"] == "MT5-FX"
     assert item["instrumentType"] == "forex"
     assert item["providerRef"] == {"symbol": "XAUUSD"}
     assert "240" in item["capabilities"]["bars"]["periods"]
@@ -133,14 +140,14 @@ def test_bars_daily_aligned_resamples_on_utc_boundary(fake_gateway: FakeGateway)
     assert items[0]["volume"] == 24 * 100
 
 
-def test_bars_europe_traditional_merges_sunday(client, fake_gateway: FakeGateway):
-    """europe-traditional：UTC 周日短棒并入下一根周一，回显口径字段。"""
-    sunday = datetime(2026, 3, 8, 0, 0, tzinfo=UTC)
-    monday = datetime(2026, 3, 9, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "D")] = [
-        Bar(_ms(sunday), 10.0, 10.6, 9.8, 10.4, 5.0, 0.0),
-        Bar(_ms(monday), 10.5, 11.2, 10.2, 11.0, 300.0, 0.0),
-    ]
+def test_bars_europe_traditional_daily_uses_ny_close_day(client, fake_gateway: FakeGateway):
+    """europe-traditional 日线：非加密品种按纽约 17:00 日界自 H1 聚合。
+
+    周开盘（周日 22:00 UTC = 周日 17:00 EST）落在日界上，这 2 小时属于当天完整的交易日，
+    因此不再出现「周日短棒」自成一根日线。
+    """
+    start = datetime(2026, 1, 4, 22, 0, tzinfo=UTC)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(start, 6)
 
     resp = client.post(
         "/api/v1/market-data/bars",
@@ -158,13 +165,40 @@ def test_bars_europe_traditional_merges_sunday(client, fake_gateway: FakeGateway
     body = resp.json()["data"]
     assert body["barAggregation"] == "europe-traditional"
     assert len(body["items"]) == 1
-    merged = body["items"][0]
-    assert merged["timestamp"] == _ms(monday)
-    assert merged["open"] == 10.0
-    assert merged["high"] == 11.2
-    assert merged["low"] == 9.8
-    assert merged["close"] == 11.0
-    assert merged["volume"] == 305.0
+    day = body["items"][0]
+    assert day["timestamp"] == _ms(start)
+    assert day["open"] == 1.0
+    assert day["high"] == 7.0
+    assert day["low"] == 0.5
+    assert day["close"] == 6.5
+    assert day["volume"] == 600.0
+
+
+def test_bars_europe_traditional_keeps_native_daily_for_crypto(client, fake_gateway: FakeGateway):
+    """加密 24/7 的周日是完整交易日：日线原生透传，不套 NY-close 日界。"""
+    sunday = datetime(2026, 3, 8, 0, 0, tzinfo=UTC)
+    monday = datetime(2026, 3, 9, 0, 0, tzinfo=UTC)
+    fake_gateway.rates[("BTCUSD", "D")] = [
+        Bar(_ms(sunday), 10.0, 10.6, 9.8, 10.4, 260.0, 0.0),
+        Bar(_ms(monday), 10.5, 11.2, 10.2, 11.0, 300.0, 0.0),
+    ]
+
+    resp = client.post(
+        "/api/v1/market-data/bars",
+        json={
+            "sourceId": "mt5",
+            "instrument": {"id": "mt5:BTCUSD", "symbol": "BTCUSD", "exchange": "MT5"},
+            "period": "D",
+            "adjustment": "none",
+            "barAggregation": "europe-traditional",
+            "limit": 10,
+        },
+    )
+
+    assert resp.status_code == 200
+    items = resp.json()["data"]["items"]
+    assert [item["timestamp"] for item in items] == [_ms(sunday), _ms(monday)]
+    assert items[0]["volume"] == 260.0
 
 
 def test_probe_capabilities_report_bar_aggregations(client: TestClient):
@@ -414,6 +448,9 @@ def test_bars_default_aggregation_follows_brand(fake_gateway: FakeGateway):
         Bar(_ms(sunday), 10.0, 10.6, 9.8, 10.4, 5.0, 0.0),
         Bar(_ms(monday), 10.5, 11.2, 10.2, 11.0, 300.0, 0.0),
     ]
+    # 修正口径的日线自 H1 按纽约 17:00 日界聚合：给一段周开盘起的连续 H1
+    day_start = datetime(2026, 1, 4, 22, 0, tzinfo=UTC)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(day_start, 6)
 
     def _request(**extra):
         payload = {
@@ -431,7 +468,9 @@ def test_bars_default_aggregation_follows_brand(fake_gateway: FakeGateway):
         resp = c.post("/api/v1/market-data/bars", json=_request())
     assert resp.json()["data"]["barAggregation"] == "europe-traditional"
     assert len(resp.json()["data"]["items"]) == 1
-    assert resp.json()["data"]["items"][0]["close"] == 11.0
+    # 周开盘那一根日线：时间戳 = 交易日界（周日 17:00 EST = 22:00 UTC），OHLC 来自 H1
+    assert resp.json()["data"]["items"][0]["timestamp"] == _ms(day_start)
+    assert resp.json()["data"]["items"][0]["close"] == 6.5
 
     # 非 Exness 品牌：缺省 → original，周日 bar 保留
     fake_gateway.is_exness = False
@@ -821,14 +860,14 @@ def test_stream_serves_multiple_instruments(fake_gateway: FakeGateway):
 def test_stream_hello_is_client_compatible(fake_gateway: FakeGateway):
     """首帧 hello 必须能被客户端解析：seq 非负、身份是 instrumentId、ts 是毫秒整数。"""
     start = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "60min")] = _h1(start, 5)
+    fake_gateway.rates[("XAUUSD", "60")] = _h1(start, 5)
     app = create_app(settings=Settings(), gateway=fake_gateway)
 
     body = asyncio.run(
         _collect_sse(
             app,
             "/api/v1/market-data/sources/mt5/stream",
-            "instruments=mt5:XAUUSD&period=60min&barAggregation=original",
+            "instruments=mt5:XAUUSD&period=60&barAggregation=original",
             lambda text: '"type": "hello"' in text,
         )
     )
@@ -842,11 +881,11 @@ def test_stream_hello_is_client_compatible(fake_gateway: FakeGateway):
 
 
 def test_quotes_project_latest_and_previous_close(fake_gateway: FakeGateway):
-    day = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "D")] = [
-        Bar(_ms(day), 1, 2, 0.5, 10, 100, 0),
-        Bar(_ms(day + timedelta(days=1)), 1, 2, 0.5, 11, 100, 0),
-    ]
+    # 日线按 NY-close 日界自 H1 聚合：两段连续 H1 各自压成一根日线（收盘 10 与 11）
+    day = datetime(2026, 8, 16, 21, 0, tzinfo=UTC)  # 周日 17:00 EDT，周开盘
+    fake_gateway.rates[("XAUUSD", "60")] = _flat_h1(day, 10.0) + _flat_h1(
+        day + timedelta(days=1), 11.0
+    )
     app = create_app(settings=Settings(), gateway=fake_gateway)
 
     body = asyncio.run(
@@ -871,14 +910,10 @@ def test_quotes_seed_baseline_when_aligned_snapshot_has_single_bar(fake_gateway:
     Exness 默认口径 europe-traditional 会压缩尾部：快照只含周一，投影凑不出
     「最新价 + 昨收」。建连时必须用历史日线补齐前一根。
     """
-    friday = datetime(2026, 8, 14, 0, 0, tzinfo=UTC)
-    sunday = datetime(2026, 8, 16, 0, 0, tzinfo=UTC)
-    monday = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
-    fake_gateway.rates[("XAUUSD", "daily")] = [
-        Bar(_ms(friday), 1, 2, 0.5, 10, 100, 0),
-        Bar(_ms(sunday), 1, 2, 0.5, 10.5, 10, 0),
-        Bar(_ms(monday), 1, 2, 0.5, 11, 100, 0),
-    ]
+    # 周五收盘到周开盘之间没有数据；快照只剩最后一天，靠历史补出前一根
+    friday = datetime(2026, 8, 14, 21, 0, tzinfo=UTC)
+    week_open = datetime(2026, 8, 16, 21, 0, tzinfo=UTC)
+    fake_gateway.rates[("XAUUSD", "60")] = _flat_h1(friday, 10.0) + _flat_h1(week_open, 11.0)
     app = create_app(settings=Settings(), gateway=fake_gateway)
 
     body = asyncio.run(

@@ -15,7 +15,7 @@ from .config import Settings
 from .frames import Bar, ClosedFrame, FormingFrame, Frame, SnapshotFrame, StatusFrame
 from .gateway import Mt5Gateway
 from .hub import StreamHub, StreamKey
-from .symbols import instrument_id
+from .symbols import guess_instrument_type, instrument_id
 
 logger = logging.getLogger("mt5.aggregator")
 
@@ -144,14 +144,16 @@ class Aggregator:
         symbol, period, bar_aggregation = key
         detector = ChangeDetector(instrument_id(symbol))
         align_enabled = bar_aggregation == ALIGNED_BAR_AGGREGATION
-        # europe-traditional 4h 与 aligned 同走 H1 重采样，但用 NY-close 日界
-        # （对齐主流经纪商 4h 收线时间）；merge_sunday_bars 仅适用于日线。
-        ny_close_4h = (
-            bar_aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and period == "240"
+        # europe-traditional：非加密品种的 4h 与日线走 H1 重采样 + NY-close 日界
+        # （对齐主流经纪商收线与交易日）；加密 24/7 是完整交易日，不做修正。
+        crypto = guess_instrument_type(symbol) == "crypto"
+        ny_close = (
+            bar_aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION
+            and not crypto
+            and period in ("240", "D")
         )
-        plan = "h1" if ny_close_4h else _aligned_plan(period, align_enabled)
-        anchor = "ny_close" if ny_close_4h else "utc"
-        merge_sunday = bar_aggregation == EUROPE_TRADITIONAL_BAR_AGGREGATION and period == "D"
+        plan = "h1" if ny_close else _aligned_plan(period, align_enabled)
+        anchor = "ny_close" if ny_close else "utc"
         wake = asyncio.Event()
         self._wake[key] = wake
         quiet = 0
@@ -203,8 +205,6 @@ class Aggregator:
                 else:
                     quiet = 0
                     bars = await self._fetch_tail(symbol, period, plan, anchor=anchor)
-                    if merge_sunday:
-                        bars = align.merge_sunday_bars(bars)
                     for frame in detector.sample(bars):
                         self._hub.publish(key, frame)
             except asyncio.CancelledError:
