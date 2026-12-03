@@ -372,14 +372,14 @@ def test_stream_rejects_unsupported_period(client: TestClient):
 
 
 def test_bars_weekend_gaps_do_not_trigger_exhausted(fake_gateway: FakeGateway):
-    """周末闭市洞使翻页窗口实际根数 < limit，不得误判 exhausted（TV 式深历史加载）。
+    """周末闭市使翻页窗口根数 < limit 时，按终端事实判定 olderData。
 
-    复现 XAUUSD H1 线上问题：名义 1000 根窗口（span ≈ 41.7 天）内因周末闭市
-    （每周 ~49h）+ 每日 20-22 点缺口，实际只有 ~700 根；原判定
-    `len(bars) >= limit` 会把每页都标成 exhausted，前端左缘加载一页即停。
+    复现 XAUUSD H1 线上问题：名义 1000 根窗口（span ≈ 43.7 天）内因周末闭市
+    （每周 ~49h）+ 日内缺口，实际只有 ~730 根。旧判定用覆盖占比推断，无法区分
+    「周末缺口」与「历史到底」；现判定探测取数窗口左侧：窗口外仍有 bar 即继续翻页。
     """
-    # 窗口起点 2026-07-02；循环在游标 2026-08-12 06:00 处停止生成（FakeGateway
-    # 会按 to_server_ms 截掉晚于游标的部分），共 ~702 根 —— 原判定下 702 < 1000 必误判
+    # 窗口起点 2026-06-29 14:00（beforeTimestamp 减 1048h）；循环在游标
+    # 2026-08-12 06:00 处停止生成（FakeGateway 会按 to_server_ms 截掉晚于游标的部分）
     start = datetime(2026, 7, 2, 0, 0, tzinfo=UTC)
     cursor_deadline = datetime(2026, 8, 12, 6, 0, tzinfo=UTC)
     # 构造带周末洞的 H1：仅生成周一 00:00 至周六 00:00（模拟闭市缺口）
@@ -390,7 +390,9 @@ def test_bars_weekend_gaps_do_not_trigger_exhausted(fake_gateway: FakeGateway):
             bars.append(Bar(_ms(cursor), 1.0, 2.0, 0.5, 1.5, 100, 0.0))
         cursor += timedelta(hours=1)
     generated = len(bars)
-    fake_gateway.rates[("EURUSD", "60")] = bars
+    # 窗口左侧放一根更早的 H1，模拟终端仍有历史；它在取数窗口外，不影响本页条数。
+    probe = Bar(_ms(datetime(2026, 6, 29, 13, 0, tzinfo=UTC)), 1.0, 2.0, 0.5, 1.5, 100, 0.0)
+    fake_gateway.rates[("EURUSD", "60")] = [probe, *bars]
     app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
     with TestClient(app) as page_client:
         resp = page_client.post(
@@ -409,7 +411,47 @@ def test_bars_weekend_gaps_do_not_trigger_exhausted(fake_gateway: FakeGateway):
     assert resp.status_code == 200
     body = resp.json()["data"]
     assert len(body["items"]) == generated
-    # 覆盖占比 ~67% > 0.5 阈值：周末洞是市场休市而非历史见底 → available
+    # 窗口外仍有 bar：周末洞是市场休市而非历史见底 → available
+    assert body["olderData"] == "available"
+
+
+def test_bars_low_period_window_probe(fake_gateway: FakeGateway):
+    """1 分钟周期不满页时按窗口左侧探测判定，不因 48h 余量占比误判见底。
+
+    复现 SVP 明细场景：1 分钟周期 1000 根只覆盖 16.7h，而含 48h 余量的阈值是
+    32.3h，不满页必然 exhausted；现改为探测取数窗口左侧，终端仍有历史即继续。
+    """
+    friday = datetime(2026, 7, 31, 0, 0, tzinfo=UTC)
+    friday_bars = [
+        Bar(_ms(friday + timedelta(minutes=i)), 1.0, 2.0, 0.5, 1.5, 1, 0.0)
+        for i in range(560)
+    ]
+    monday = datetime(2026, 8, 3, 0, 0, tzinfo=UTC)
+    monday_bars = [
+        Bar(_ms(monday + timedelta(minutes=i)), 1.0, 2.0, 0.5, 1.5, 1, 0.0)
+        for i in range(120)
+    ]
+    fake_gateway.rates[("EURUSD", "1")] = [*friday_bars, *monday_bars]
+    app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
+    with TestClient(app) as page_client:
+        resp = page_client.post(
+            "/api/v1/market-data/bars",
+            json={
+                "sourceId": "mt5",
+                "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
+                "period": "1",
+                "adjustment": "none",
+                "barAggregation": "original",
+                "limit": 1000,
+                "beforeTimestamp": _ms(datetime(2026, 8, 3, 2, 0, tzinfo=UTC)),
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()["data"]
+    # 取数窗口起点为 07-31 09:20：窗口内只有周一 0-2h 的 120 根，周五数据全在窗口外
+    assert len(body["items"]) == 120
+    # 窗口左侧探测命中周五 09:18-09:19 → 终端仍有更早历史
     assert body["olderData"] == "available"
 
 
