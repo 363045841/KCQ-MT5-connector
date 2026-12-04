@@ -28,6 +28,17 @@ def _h1(start: datetime, hours: int) -> list[Bar]:
 
 
 
+def _weekday_h1(start: datetime, end: datetime) -> list[Bar]:
+    """生成 [start, end) 内的工作日整点 H1：模拟经纪商周末闭市（无周六周日 bar）。"""
+    bars: list[Bar] = []
+    cursor = start
+    while cursor < end:
+        if cursor.weekday() < 5:
+            bars.append(Bar(_ms(cursor), 1.0, 2.0, 0.5, 1.5, 100, 0.0))
+        cursor += timedelta(hours=1)
+    return bars
+
+
 def _flat_h1(start: datetime, close: float, hours: int = 24) -> list[Bar]:
     """定收盘价的连续 H1；用于按交易日边界压成日线时断言确定值。"""
     return [
@@ -479,6 +490,99 @@ def test_bars_sparse_history_still_exhausted(fake_gateway: FakeGateway):
     body = resp.json()["data"]
     assert len(body["items"]) == 100
     # 100 根只覆盖 ~4 天，占名义窗口（1048h）约 0.4% → exhausted
+    assert body["olderData"] == "exhausted"
+
+
+def test_bars_cursor_on_weekend_still_available(fake_gateway: FakeGateway):
+    """游标落在周日 21:00：探路窗口必须跨过周末休市，否则误判见底。
+
+    线上实测（DXY H1）：before=2026-07-12T21:00Z 只返回 720 根（limit 1000）。取数
+    窗口左端落在周六 05:00，其前 2 小时全在休市——旧实现只探这一小段，探空即判
+    exhausted。72 小时探路窗口跨过周末休市，命中周三至周五的 bar，判定 available。
+    """
+    before = datetime(2026, 7, 12, 21, 0, tzinfo=UTC)
+    fake_gateway.rates[("EURUSD", "60")] = _weekday_h1(
+        datetime(2026, 5, 1, 0, 0, tzinfo=UTC), before
+    )
+    app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
+    with TestClient(app) as page_client:
+        resp = page_client.post(
+            "/api/v1/market-data/bars",
+            json={
+                "sourceId": "mt5",
+                "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
+                "period": "60",
+                "adjustment": "none",
+                "barAggregation": "original",
+                "limit": 1000,
+                "beforeTimestamp": _ms(before),
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()["data"]
+    # 窗口 05-30 05:00 起只剩 30 个工作日 → 720 根，不满页
+    assert len(body["items"]) == 720
+    # 72 小时探路窗口（05-27 05:00 起）命中更早的 bar → 休市不是见底
+    assert body["olderData"] == "available"
+
+
+def test_bars_long_closure_falls_back_to_14_day_probe(fake_gateway: FakeGateway):
+    """72 小时探不到时用 14 天探路窗口兜底：节假日连休超过 3 天仍判 available。"""
+    before = datetime(2026, 7, 12, 21, 0, tzinfo=UTC)
+    # 05-16..05-27 有数据，05-27..06-01 是长休市（节假日连休），06-01 起恢复
+    deep = _weekday_h1(
+        datetime(2026, 5, 1, 0, 0, tzinfo=UTC), datetime(2026, 5, 27, 3, 0, tzinfo=UTC)
+    )
+    recent = _weekday_h1(datetime(2026, 6, 1, 0, 0, tzinfo=UTC), before)
+    fake_gateway.rates[("EURUSD", "60")] = [*deep, *recent]
+    app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
+    with TestClient(app) as page_client:
+        resp = page_client.post(
+            "/api/v1/market-data/bars",
+            json={
+                "sourceId": "mt5",
+                "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
+                "period": "60",
+                "adjustment": "none",
+                "barAggregation": "original",
+                "limit": 1000,
+                "beforeTimestamp": _ms(before),
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()["data"]
+    assert len(body["items"]) == 720
+    # 72 小时窗口（05-27 05:00 起）为空，14 天窗口（05-16 05:00 起）命中 → available
+    assert body["olderData"] == "available"
+
+
+def test_bars_both_probe_windows_empty_still_exhausted(fake_gateway: FakeGateway):
+    """72 小时与 14 天两段探路窗口都为空时才判 exhausted。"""
+    before = datetime(2026, 7, 12, 21, 0, tzinfo=UTC)
+    # 历史起点 06-01，晚于取数窗口左端 05-30 05:00：两段探路窗口内都没有 bar
+    fake_gateway.rates[("EURUSD", "60")] = _weekday_h1(
+        datetime(2026, 6, 1, 0, 0, tzinfo=UTC), before
+    )
+    app = create_app(settings=Settings(align_mode="off"), gateway=fake_gateway)
+    with TestClient(app) as page_client:
+        resp = page_client.post(
+            "/api/v1/market-data/bars",
+            json={
+                "sourceId": "mt5",
+                "instrument": {"id": "mt5:EURUSD", "symbol": "EURUSD", "exchange": "MT5"},
+                "period": "60",
+                "adjustment": "none",
+                "barAggregation": "original",
+                "limit": 1000,
+                "beforeTimestamp": _ms(before),
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()["data"]
+    assert len(body["items"]) == 720
     assert body["olderData"] == "exhausted"
 
 

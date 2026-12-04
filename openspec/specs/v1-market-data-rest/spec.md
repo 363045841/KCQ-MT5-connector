@@ -52,11 +52,10 @@ InstrumentDescriptor（id=`mt5:<SYMBOL>`、providerRef=`{symbol}`、tickSize/lot
 系统 SHALL 提供 `POST /api/v1/market-data/bars`：period/adjustment 不支持时返回
 400 `UNSUPPORTED_CAPABILITY`。`beforeTimestamp`（UTC 毫秒，排他上界）为空时返回
 最新一页；非空时经服务器时间轴反向换算取窗口（含 ≥48h 前置余量）。`olderData`
-SHALL 按终端事实判定：返回根数达到 limit 为 `available`；不满页时探测取数窗口
-左侧一小段，非空为 `available`、为空为 `exhausted`。周末/节假日缺口是休市所致，
-SHALL NOT 因缺口误判见底；小周期也 SHALL NOT 因 48h 余量占名义跨度过大而误判。
-无游标的首屏不做探测，直接给 `exhausted`，由 `truncated` 表达窗口未覆盖。
-`timezone` 恒为 `UTC`。
+SHALL 按终端事实判定：满页为 `available`；不满页时在取数窗口左侧先探 72 小时、
+再探 14 天，任一段非空为 `available`，两段皆空为 `exhausted`；探路窗口 SHALL
+跨过休市，SHALL NOT 因周末/节假日缺口误判见底。无游标的首屏不做探测，直接给
+`exhausted`，由 `truncated` 表达窗口未覆盖。`timezone` 恒为 `UTC`。
 
 #### Scenario: 最新一页
 
@@ -80,9 +79,16 @@ SHALL NOT 因缺口误判见底；小周期也 SHALL NOT 因 48h 余量占名义
   且终端在取数窗口左侧仍有 bar
 - **THEN** olderData 为 available，不因 48h 余量占名义跨度过大而误判见底
 
+#### Scenario: 游标落在周末不误判见底
+
+- **WHEN** beforeTimestamp 为周日 21:00（UTC），H1 翻页返回 720 根（limit 1000），
+  取数窗口左端落在周六、其前 2 小时全在休市（周末闭市约 49 小时）
+- **THEN** 72 小时探路窗口跨过休市命中更早的 bar，olderData 为 available
+
 #### Scenario: 终端历史到底时判耗尽
 
-- **WHEN** beforeTimestamp 翻页不满页，且终端在取数窗口左侧一小段内没有 bar
+- **WHEN** beforeTimestamp 翻页不满页，且终端在取数窗口左侧 72 小时与 14 天两段
+  探路窗口内都没有 bar
 - **THEN** olderData 为 exhausted
 
 #### Scenario: 不支持的能力

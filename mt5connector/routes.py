@@ -1,5 +1,7 @@
 # V1 行情协议路由：probe / instruments/search / bars + SSE 实时帧端点。
 # 响应统一 {data, requestId} envelope；错误统一 {error:{code,message}, requestId}。
+# bars 的 olderData 判定依赖终端探测，探路窗口必须跨过休市：周末闭市约 49 小时、
+# 节假日连休更长，窗口只覆盖一两个周期时游标落在休市前会探空并误判见底。
 
 from __future__ import annotations
 
@@ -48,6 +50,9 @@ MAX_BAR_LIMIT = 1000
 QUOTE_SEED_BARS = 5
 # 请求窗口在服务器时间轴上的前置余量（毫秒）：覆盖周末缺口与重采样桶跨度
 RANGE_MARGIN_MS = 48 * 3600 * 1000
+# olderData 探路跨度（毫秒，按顺序尝试）：72 小时跨过周末休市（约 49 小时），
+# 仍为空再探 14 天跨过节假日连休；两段都为空才判终端历史到这里为止。
+_OLDER_PROBE_SPANS_MS = (72 * 3600 * 1000, 14 * 24 * 3600 * 1000)
 
 _PERIOD_SECONDS = {
     "1": 60, "5": 300, "15": 900, "30": 1800,
@@ -351,8 +356,11 @@ async def _resolve_older_status(
     周期占比过大——1 分钟周期 1000 根只覆盖 16.7h，而阈值是 32.3h，不满页必然
     判 exhausted，SVP 等指标明细只加载两页就停。
 
-    现语义：满页（>= limit）必然还有；不满页向终端探测取数窗口左侧的一小段，
-    非空即 available、为空即 exhausted。判定基于终端事实而非阈值。
+    现语义：满页（>= limit）必然还有；不满页向终端探测取数窗口左侧的若干段，
+    任一段非空即 available、全部为空才 exhausted。判定基于终端事实而非阈值。
+    探路窗口必须跨过休市：周末闭市约 49 小时、节假日连休可更长，只探一两个周期时
+    游标落在休市前（如周日 21:00）会探到空，把「休市」误判成「历史到底」。故先探
+    72 小时，仍为空再探 14 天。探测异常记 warning 并保守判见底，但不影响本页返回。
     无游标（首次请求）不做探测：首屏不满通常是终端历史本来就浅，由下游按
     truncated 表达窗口未覆盖。
     """
@@ -362,22 +370,27 @@ async def _resolve_older_status(
         return "exhausted"
 
     period_ms = _PERIOD_SECONDS[body.period] * 1000
-    # 探测取数窗口左侧的一小段：窗口内不满页既可能是周末缺口也可能是历史到底，
-    # 只有窗口之外还有 bar 才说明终端仍有更早数据。时间轴与 _load_series 一致。
+    # 取数窗口左端（服务器时间轴，与 _load_series 一致）：窗口内不满页既可能是休市
+    # 缺口也可能是历史到底，只有窗口之外还有 bar 才说明终端仍有更早数据。
     window_start_server_ms = (
         body.beforeTimestamp + offset * 60_000 - (body.limit * period_ms + RANGE_MARGIN_MS)
     )
-    try:
-        probe = await gateway.copy_rates_range(
-            _symbol_of(body),
-            body.period,
-            window_start_server_ms - 2 * period_ms,
-            window_start_server_ms - 1,
-        )
-    except Exception as exc:  # noqa: BLE001 — 探测失败保守判见底，不影响本页数据返回
-        logger.warning("olderData probe failed for %s %s: %s", _symbol_of(body), body.period, exc)
-        return "exhausted"
-    return "available" if probe else "exhausted"
+    for span_ms in _OLDER_PROBE_SPANS_MS:
+        try:
+            probe = await gateway.copy_rates_range(
+                _symbol_of(body),
+                body.period,
+                window_start_server_ms - span_ms,
+                window_start_server_ms - 1,
+            )
+        except Exception as exc:  # noqa: BLE001 — 探测失败保守判见底，不影响本页数据返回
+            logger.warning(
+                "olderData probe failed for %s %s: %s", _symbol_of(body), body.period, exc
+            )
+            return "exhausted"
+        if probe:
+            return "available"
+    return "exhausted"
 
 
 def _utc_bars(raw: list[Bar], offset_minutes: int) -> list[Bar]:
